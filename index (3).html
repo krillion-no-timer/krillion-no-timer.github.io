@@ -1,0 +1,456 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Minecraft Krillion — No Timer</title>
+<style>
+  :root{
+    --bg:#0b1a12; --panel:#15291d; --edge:#2d4a35; --ink:#e8f2e8;
+    --dim:#8fae97; --gold:#ffd24a; --green:#5bd96a;
+  }
+  *{box-sizing:border-box}
+  body{
+    margin:0; min-height:100vh; background:
+      radial-gradient(1200px 600px at 50% -10%, #1d3a28 0%, var(--bg) 60%);
+    color:var(--ink); font-family:ui-monospace,"Courier New",monospace;
+    display:flex; align-items:flex-start; justify-content:center; padding:24px 14px 60px;
+  }
+  .wrap{width:100%; max-width:720px}
+  h1{
+    font-size:clamp(26px,6vw,42px); margin:0 0 2px; letter-spacing:2px;
+    text-shadow:3px 3px 0 #000; text-align:center;
+  }
+  .sub{text-align:center; color:var(--dim); font-size:13px; margin-bottom:20px; letter-spacing:1px}
+  .panel{
+    background:var(--panel); border:3px solid var(--edge);
+    box-shadow:0 0 0 3px #000 inset, 6px 6px 0 #0006; padding:20px; margin-bottom:14px;
+  }
+  .bar{display:flex; justify-content:space-between; font-size:13px; color:var(--dim); margin-bottom:14px; letter-spacing:1px}
+  .bar b{color:var(--gold)}
+  .prompt{font-size:clamp(18px,4.4vw,26px); line-height:1.35; margin:6px 0 18px}
+  input[type=text]{
+    width:100%; padding:14px; font:inherit; font-size:17px; color:var(--ink);
+    background:#0d1b13; border:3px solid var(--edge); outline:none;
+  }
+  input[type=text]:focus{border-color:var(--green)}
+  button{
+    margin-top:12px; width:100%; padding:14px; font:inherit; font-size:16px; letter-spacing:2px;
+    color:#08130c; background:var(--green); border:3px solid #2f8c3b; cursor:pointer;
+    box-shadow:0 5px 0 #2f8c3b; text-transform:uppercase;
+  }
+  button:active{transform:translateY(3px); box-shadow:0 2px 0 #2f8c3b}
+  button.ghost{background:#1d3626; color:var(--ink); border-color:var(--edge); box-shadow:0 5px 0 var(--edge)}
+  .result{text-align:center}
+  .tier{font-size:clamp(22px,6vw,34px); letter-spacing:2px; margin:6px 0; text-shadow:2px 2px 0 #000}
+  .pts{color:var(--gold); font-size:20px}
+  .given{color:var(--dim); font-size:14px; margin-bottom:10px; word-break:break-word}
+  .note{color:var(--dim); font-size:13px; line-height:1.5}
+  .scale{margin-top:16px; border-top:2px solid var(--edge); padding-top:12px}
+  .row{display:flex; justify-content:space-between; font-size:13px; padding:3px 0; color:var(--dim)}
+  .row.hit{color:var(--ink)}
+  .row span:last-child{color:var(--gold)}
+  .log{font-size:13px; line-height:1.7; color:var(--dim)}
+  .log b{color:var(--ink)}
+  .big{font-size:clamp(30px,9vw,56px); color:var(--gold); text-align:center; text-shadow:3px 3px 0 #000}
+  .toggle{display:flex; gap:10px; align-items:flex-start; margin-top:16px; font-size:14px; color:var(--ink); cursor:pointer}
+  .toggle input{width:20px; height:20px; accent-color:var(--green); margin:0; flex:0 0 auto}
+  .rank{text-align:center; font-size:18px; letter-spacing:2px; margin-top:4px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1 id="title">KRILLION</h1>
+  <div class="sub" id="subtitle">RARE ANSWERS WIN BIG &nbsp;·&nbsp; NO TIMER</div>
+  <div id="app"></div>
+</div>
+
+<script src="bank.js"></script>
+<script>
+/* ---------- Supabase config ----------
+   Paste your project URL and anon (public) key here.
+   Settings → API Keys in the Supabase dashboard (publishable key).
+   Leave them blank to run offline on the built-in rarity table. */
+const SUPABASE_URL = "https://xucbwuovflypudbxmuli.supabase.co";
+const SUPABASE_ANON_KEY = "sb_publishable_DRjxVYlU193GeD0gPPZvVg_4i1XCR5S";
+
+/* How many submissions a prompt needs before live rarity is trusted fully.
+   Below this, live rarity is blended with the built-in tier so the first
+   few players don't score 100 on everything. */
+const COLD_START = 50;
+
+const LIVE = !!(SUPABASE_URL && SUPABASE_ANON_KEY);
+
+async function recordAnswer(promptId, answer){
+  if(!LIVE) return null;
+  try{
+    const r = await fetch(SUPABASE_URL + "/rest/v1/rpc/submit_answer", {
+      method:"POST",
+      headers:{
+        "Content-Type":"application/json",
+        "apikey": SUPABASE_ANON_KEY,
+        "Authorization": "Bearer " + SUPABASE_ANON_KEY
+      },
+      body: JSON.stringify({ p_prompt: promptId, p_answer: answer })
+    });
+    if(!r.ok) return null;
+    const d = await r.json();
+    if(!d || !d.total) return null;
+    return { count: d.count, total: Number(d.total) };
+  }catch(e){ return null; }
+}
+
+/* share of all submissions for this prompt -> tier index 0..5 */
+function tierFromShare(share){
+  if(share >= 0.25)  return 0;   // Plankton
+  if(share >= 0.10)  return 1;   // Krill
+  if(share >= 0.04)  return 2;   // Guppy
+  if(share >= 0.015) return 3;   // Reef Shark
+  if(share >= 0.004) return 4;   // Leviathan
+  return 5;                      // One in a Krillion
+}
+
+/* ---------- tiers ---------- */
+const TIERS = [
+  {k:"plankton", name:"PLANKTON",           pts:1,   color:"#8fae97"},
+  {k:"krill",    name:"KRILL",              pts:5,   color:"#9fd6b0"},
+  {k:"guppy",    name:"GUPPY",              pts:15,  color:"#6fd2ff"},
+  {k:"reef",     name:"REEF SHARK",         pts:35,  color:"#b98bff"},
+  {k:"leviathan",name:"LEVIATHAN",          pts:60,  color:"#ff9f45"},
+  {k:"krillion", name:"ONE IN A KRILLION",  pts:100, color:"#ffd24a"}
+];
+const T = {};
+TIERS.forEach(t => T[t.k] = t);
+
+/* ---------- Minecraft prompts ---------- */
+const MC_PROMPTS = [
+  { q:"Name a hostile mob in Minecraft",
+    a:{ plankton:["zombie","creeper","skeleton","spider"],
+        krill:["enderman","witch","slime","drowned","husk","zombie pigman","piglin","blaze","silverfish","cave spider","ghast","magma cube"],
+        guppy:["phantom","pillager","vindicator","ravager","guardian","elder guardian","shulker","stray","wither skeleton","hoglin","zoglin","evoker","vex","warden","breeze","bogged","creaking"],
+        reef:["endermite","killer bunny","illusioner","zombie villager","piglin brute","skeleton horse","zombie horse","giant"],
+        leviathan:["wither","ender dragon","elder guardian jockey","chicken jockey","spider jockey"],
+        krillion:["killer rabbit of caerbannog","the killer bunny toast","illusioner archer"] } },
+
+  { q:"Name a Minecraft biome",
+    a:{ plankton:["plains","desert","forest","ocean"],
+        krill:["jungle","swamp","taiga","savanna","tundra","snowy plains","mountains","badlands","beach","river","nether wastes","the end","birch forest","dark forest","mushroom island","mushroom fields"],
+        guppy:["cherry grove","mangrove swamp","lush caves","dripstone caves","deep dark","soul sand valley","crimson forest","warped forest","basalt deltas","ice spikes","windswept hills","bamboo jungle","sunflower plains","frozen ocean","warm ocean","deep ocean","flower forest","meadow","grove","snowy slopes","jagged peaks","frozen peaks","stony peaks","pale garden"],
+        reef:["eroded badlands","wooded badlands","windswept gravelly hills","windswept savanna","windswept forest","old growth pine taiga","old growth spruce taiga","old growth birch forest","sparse jungle","snowy beach","stony shore","lukewarm ocean","cold ocean","deep frozen ocean","end highlands","end midlands","end barrens","small end islands","the void","dripstone cave"],
+        leviathan:["mushroom field shore","desert lakes","modified jungle edge","bamboo jungle hills","gravelly mountains plus","shattered savanna plateau","giant tree taiga hills","snowy taiga mountains","deep warm ocean"],
+        krillion:["far lands","modified badlands plateau","bamboo jungle edge","mesa bryce plateau"] } },
+
+  { q:"Name an enchantment",
+    a:{ plankton:["sharpness","efficiency","protection","unbreaking"],
+        krill:["fortune","mending","looting","silk touch","power","fire aspect","feather falling","respiration","knockback","flame","infinity","smite","bane of arthropods","thorns"],
+        guppy:["depth strider","frost walker","aqua affinity","blast protection","projectile protection","fire protection","sweeping edge","luck of the sea","lure","riptide","loyalty","channeling","impaling","multishot","quick charge","piercing","soul speed","swift sneak","density","breach","wind burst"],
+        reef:["curse of binding","curse of vanishing","punch","unbreaking iii","sweeping","mending ii"],
+        leviathan:["sharpness vi","soul speed iii","swift sneak iii","wind burst iii"],
+        krillion:["smelting","oxygen","water worker","digging","durability"] } },
+
+  { q:"Name an ore you can mine",
+    a:{ plankton:["iron","coal","gold","diamond"],
+        krill:["redstone","lapis","lapis lazuli","emerald","copper","nether quartz","quartz","ancient debris"],
+        guppy:["deepslate iron ore","deepslate diamond ore","deepslate gold ore","deepslate coal ore","deepslate copper ore","deepslate redstone ore","deepslate lapis ore","deepslate emerald ore","nether gold ore","glowstone"],
+        reef:["amethyst","amethyst cluster","budding amethyst","raw iron block","raw copper block","raw gold block"],
+        leviathan:["infested deepslate","tuff iron"],
+        krillion:["silverfish ore","resin"] } },
+
+  { q:"Name a structure you can find in a world",
+    a:{ plankton:["village","dungeon","mineshaft","stronghold"],
+        krill:["nether fortress","desert temple","desert pyramid","jungle temple","witch hut","ocean monument","woodland mansion","shipwreck","igloo","end city","pillager outpost","ruined portal","buried treasure","ocean ruins"],
+        guppy:["ancient city","trail ruins","trial chamber","bastion remnant","nether portal ruins","swamp hut","fossil","geode","amethyst geode","ocean ruin","end ship","coral reef","lush cave","deep dark city"],
+        reef:["abandoned mineshaft","abandoned village","zombie village","blacksmith","desert well","boulder field","mineshaft with mesa","nether fossil","basalt pillar","beehive","ruined nether portal"],
+        leviathan:["jungle pyramid","igloo basement","woodland mansion secret room","end gateway","void platform"],
+        krillion:["far lands wall","terrain feature giant mushroom","obsidian pillar cage"] } },
+
+  { q:"Name something you can eat",
+    a:{ plankton:["bread","apple","steak","cooked porkchop"],
+        krill:["carrot","potato","baked potato","cooked chicken","cake","melon","cookie","golden apple","pumpkin pie","cooked beef","raw beef","mutton","cooked mutton","cooked salmon","cooked cod","beetroot","beetroot soup","mushroom stew","rabbit stew","sweet berries"],
+        guppy:["glow berries","enchanted golden apple","golden carrot","suspicious stew","dried kelp","tropical fish","pufferfish","rotten flesh","spider eye","poisonous potato","chorus fruit","honey bottle","milk bucket","raw rabbit","cooked rabbit"],
+        reef:["spider eye fermented","suspicious stew with saturation","cake slice","pumpkin","chicken raw","beef raw"],
+        leviathan:["golden apple notch apple","omelette"],
+        krillion:["pufferfish sashimi","chorus flower fruit"] } },
+
+  { q:"Name a tool, weapon or piece of armour",
+    a:{ plankton:["sword","pickaxe","axe","shovel"],
+        krill:["bow","hoe","shield","diamond sword","iron pickaxe","helmet","chestplate","leggings","boots","fishing rod","flint and steel","shears","crossbow","trident","elytra"],
+        guppy:["netherite sword","netherite pickaxe","mace","turtle shell","turtle helmet","carved pumpkin","leather cap","chainmail chestplate","golden hoe","wooden shovel","spyglass","brush","bucket","lead","name tag"],
+        reef:["horse armour","wolf armour","chainmail boots","golden horse armour","diamond horse armour","leather horse armour","banner shield","totem of undying"],
+        leviathan:["debug stick","netherite hoe","chainmail helmet zombie drop"],
+        krillion:["jigsaw block","structure void","light block"] } },
+
+  { q:"Name a mob you can tame, breed or befriend",
+    a:{ plankton:["cow","pig","chicken","sheep"],
+        krill:["wolf","dog","cat","horse","villager","rabbit","llama","donkey","mule","ocelot","bee","fox","panda","turtle","parrot"],
+        guppy:["axolotl","camel","sniffer","allay","goat","strider","frog","armadillo","happy ghast","mooshroom","trader llama","wandering trader","dolphin","cod","salmon","squid","glow squid","bat","snow golem","iron golem","polar bear"],
+        reef:["skeleton horse tamed","zombie villager cured","brown mooshroom","tropical fish","tadpole","pufferfish","fox white","cat all black"],
+        leviathan:["jeb sheep","toast the rabbit","skeleton horse trap"],
+        krillion:["killer bunny tamed","wither on a lead"] } },
+
+  { q:"Name a redstone component",
+    a:{ plankton:["redstone torch","lever","button","piston"],
+        krill:["redstone dust","redstone block","repeater","comparator","sticky piston","pressure plate","tripwire hook","dispenser","dropper","hopper","observer","note block","tnt","daylight sensor","redstone lamp"],
+        guppy:["target block","sculk sensor","calibrated sculk sensor","lightning rod","copper bulb","crafter","trapped chest","item frame","rail","powered rail","detector rail","activator rail","minecart with hopper","slime block","honey block","bell","big dripleaf","weighted pressure plate"],
+        reef:["copper door","copper bulb oxidized","sculk shrieker","jukebox","chiseled bookshelf","composter","cauldron","lectern","trapdoor","fence gate","iron door","piston head","moving piston"],
+        leviathan:["structure block","command block","chain command block","repeating command block"],
+        krillion:["bud switch","quasi connectivity","zero tick farm"] } },
+
+  { q:"Name a block you can craft",
+    a:{ plankton:["crafting table","chest","furnace","torch"],
+        krill:["stone bricks","planks","stairs","slab","door","fence","glass","ladder","bookshelf","bed","anvil","cauldron","jukebox","enchanting table","beacon","hopper","sandstone","bricks"],
+        guppy:["loom","smoker","blast furnace","stonecutter","cartography table","fletching table","grindstone","smithing table","barrel","lodestone","respawn anchor","conduit","scaffolding","lantern","soul lantern","chiseled bookshelf","decorated pot","bundle","copper grate","tuff bricks","mud bricks","packed mud","bamboo mosaic","end crystal"],
+        reef:["deepslate brick stairs","deepslate tile wall","polished deepslate slab","cobbled deepslate wall","mossy stone brick stairs","glazed terracotta","shulker box","dried kelp block","honeycomb block","candle","sea lantern","prismarine bricks","dark prismarine","quartz pillar","chiseled quartz block","purpur pillar","bone block","nether brick fence","polished blackstone brick wall"],
+        leviathan:["waxed oxidized cut copper stairs","chiseled tuff brick","trial spawner","vault"],
+        krillion:["sponge wet to dry","bedrock crafted","command block cake"] } },
+
+  { q:"Name a potion effect",
+    a:{ plankton:["speed","strength","regeneration","poison"],
+        krill:["fire resistance","night vision","invisibility","water breathing","jump boost","slowness","weakness","instant health","instant damage","healing","harming","nausea","blindness","hunger","mining fatigue","haste","absorption","saturation","levitation"],
+        guppy:["slow falling","dolphins grace","conduit power","bad omen","hero of the village","glowing","luck","bad luck","unluck","wither","health boost","resistance","infested","oozing","weaving","wind charged","raid omen","trial omen"],
+        reef:["darkness","bad omen v","instant damage ii","decay"],
+        leviathan:["dolphins grace from dolphin","haste ii beacon","conduit power underwater"],
+        krillion:["big","small","trial omen from ominous bottle"] } },
+
+  { q:"Name a villager profession",
+    a:{ plankton:["farmer","librarian","blacksmith","cleric"],
+        krill:["armorer","weaponsmith","toolsmith","butcher","fisherman","shepherd","cartographer","fletcher","leatherworker","mason","nitwit","unemployed"],
+        guppy:["stone mason","nitwit green robe","wandering trader","baby villager","zombie villager"],
+        reef:["cartographer with woodland map","librarian mending","cleric with bottle o enchanting"],
+        leviathan:["nitwit trading","villager with no profession block"],
+        krillion:["testificate","farmer that plants nether wart"] } },
+
+  { q:"Name something found in the Nether",
+    a:{ plankton:["netherrack","lava","ghast","blaze"],
+        krill:["soul sand","nether brick","nether wart","glowstone","magma cube","wither skeleton","nether fortress","quartz ore","piglin","hoglin","zombie pigman","fire","obsidian","gravel"],
+        guppy:["ancient debris","crimson stem","warped stem","shroomlight","nether sprouts","weeping vines","twisting vines","basalt","blackstone","soul soil","soul fire","crying obsidian","respawn anchor","bastion remnant","strider","zoglin","piglin brute","gilded blackstone","magma block","nether gold ore","netherite scrap","lodestone","crimson fungus","warped fungus","nether fossil"],
+        reef:["polished blackstone","chiseled polished blackstone","nether brick fence","soul campfire","target block","chain","warped wart block","nether sprout","crimson nylium","warped nylium"],
+        leviathan:["bastion treasure room","nether portal ruin","ghast tear","piglin bartering table"],
+        krillion:["dried ghast","happy ghast egg","nether reactor core"] } },
+
+  { q:"Name something found only in the End",
+    a:{ plankton:["ender dragon","end stone","enderman","obsidian pillar"],
+        krill:["end portal","elytra","shulker","chorus fruit","chorus flower","chorus plant","end city","end crystal","purpur block","dragon egg"],
+        guppy:["end ship","end rod","end gateway","shulker box","purpur pillar","purpur stairs","dragon head","dragon breath","end stone bricks","void"],
+        reef:["end highlands","end barrens","small end islands","end crystal beam","bedrock exit portal"],
+        leviathan:["end portal frame","respawn crystal placement","end city brewing stand"],
+        krillion:["far lands end","void fog","end poem"] } },
+
+  { q:"Name a music disc",
+    a:{ plankton:["13","cat","blocks","chirp"],
+        krill:["far","mall","mellohi","stal","strad","ward","11","wait","pigstep"],
+        guppy:["otherside","relic","5","creator","creator music box","precipice","tears","lava chicken"],
+        reef:["music disc fragment","disc 5 fragment","jukebox with 11"],
+        leviathan:["c418 wait","lena raine pigstep","aaron cherof relic"],
+        krillion:["disc 11 reversed","herobrine disc"] } }
+];
+
+/* ---------- packs ---------- */
+/* mcOnly true  -> pure Minecraft Krillion
+   mcOnly false -> the general bank plus the Minecraft prompts */
+const GENERAL = (typeof BANK !== "undefined" ? BANK : []);
+const MC = MC_PROMPTS.map(p => Object.assign({pack:"minecraft"}, p));
+let mcOnly = false;
+try{ mcOnly = localStorage.getItem("krillion_mc_only") === "1"; }catch(e){}
+function setMcOnly(v){
+  mcOnly = v;
+  try{ localStorage.setItem("krillion_mc_only", v ? "1" : "0"); }catch(e){}
+  render();
+}
+function pool(){ return mcOnly ? MC : MC.concat(GENERAL); }
+
+/* ---------- state ---------- */
+const ROUND_SIZE = 7;
+let deck = [], idx = 0, score = 0, log = [], current = null, phase = "start";
+
+const app = document.getElementById("app");
+
+function norm(s){
+  return (s||"").toLowerCase().replace(/[^a-z0-9]/g,"");
+}
+/* Damerau-Levenshtein distance, capped early for speed */
+function dist(a, b){
+  if(Math.abs(a.length - b.length) > 2) return 99;
+  const m = a.length, n = b.length;
+  const d = [];
+  for(let i=0;i<=m;i++){ d[i] = [i]; }
+  for(let j=0;j<=n;j++){ d[0][j] = j; }
+  for(let i=1;i<=m;i++){
+    for(let j=1;j<=n;j++){
+      const cost = a[i-1] === b[j-1] ? 0 : 1;
+      d[i][j] = Math.min(d[i-1][j] + 1, d[i][j-1] + 1, d[i-1][j-1] + cost);
+      // transposition: "stiars" -> "stairs" counts as one slip, not two
+      if(i > 1 && j > 1 && a[i-1] === b[j-2] && a[i-2] === b[j-1]){
+        d[i][j] = Math.min(d[i][j], d[i-2][j-2] + 1);
+      }
+    }
+  }
+  return d[m][n];
+}
+
+/* Match only on the whole answer: exact first, then a small typo allowance
+   scaled to length. No substring matching — "deepslate brick stairs" must
+   never collapse into "stairs". */
+function grade(prompt, raw){
+  const n = norm(raw);
+  if(!n) return null;
+
+  for(const t of [...TIERS].reverse()){
+    for(const ans of (prompt.a[t.k] || [])){
+      if(norm(ans) === n) return {tier:t, matched:ans};
+    }
+  }
+
+  const budget = n.length >= 12 ? 2 : n.length >= 5 ? 1 : 0;
+  if(budget === 0) return null;
+
+  let best = null;
+  for(const t of [...TIERS].reverse()){
+    for(const ans of (prompt.a[t.k] || [])){
+      const d = dist(n, norm(ans));
+      if(d <= budget && (!best || d < best.d)) best = {d, tier:t, matched:ans};
+    }
+  }
+  return best ? {tier:best.tier, matched:best.matched} : null;
+}
+function shuffle(arr){
+  const a = arr.slice();
+  for(let i=a.length-1;i>0;i--){ const j = Math.floor(Math.random()*(i+1)); [a[i],a[j]]=[a[j],a[i]]; }
+  return a;
+}
+function startRun(){
+  deck = shuffle(pool()).slice(0, ROUND_SIZE);
+  idx = 0; score = 0; log = []; current = null; phase = "ask"; render();
+}
+async function submit(){
+  const inp = document.getElementById("ans");
+  const raw = inp ? inp.value.trim() : "";
+  if(!raw) return;
+  const prompt = deck[idx];
+  const res = grade(prompt, raw);
+
+  let live = null;
+  if(res){
+    const btn = document.getElementById("go");
+    if(btn){ btn.disabled = true; btn.textContent = "Checking the shoal…"; }
+    // the canonical matched answer is what gets counted, so spellings merge
+    live = await recordAnswer(norm(prompt.q).slice(0,60), norm(res.matched));
+  }
+
+  let tier = res ? res.tier : null, share = null;
+  if(res && live){
+    share = live.count / live.total;
+    const liveIdx = tierFromShare(share);
+    const baseIdx = TIERS.findIndex(t => t.k === res.tier.k);
+    const w = Math.min(1, live.total / COLD_START);     // trust live data as it grows
+    tier = TIERS[Math.round(baseIdx * (1 - w) + liveIdx * w)];
+  }
+
+  const pts = tier ? tier.pts : 0;
+  score += pts;
+  current = {raw, res, pts, tier, live, share};
+  log.push({q:prompt.q, raw, tier, pts});
+  phase = "result"; render();
+}
+function next(){
+  idx++; current = null;
+  phase = idx >= deck.length ? "done" : "ask";
+  render();
+}
+function rankFor(total){
+  const max = ROUND_SIZE*100;
+  const p = total/max;
+  if(p >= 0.75) return "DEEP SEA LEGEND";
+  if(p >= 0.5)  return "ABYSS DIVER";
+  if(p >= 0.3)  return "REEF REGULAR";
+  if(p >= 0.12) return "TIDE POOL TOURIST";
+  return "PLANKTON DRIFTER";
+}
+
+function render(){
+  const h = document.getElementById("title");
+  if(h) h.textContent = mcOnly ? "MINECRAFT KRILLION" : "KRILLION";
+  if(phase === "start"){
+    app.innerHTML = `
+      <div class="panel">
+        <div class="prompt">How it works</div>
+        <div class="note">
+          Seven Minecraft prompts. Every prompt has dozens of right answers —
+          and the obvious ones are worth almost nothing. Type the rarest correct
+          answer you can think of and the game grades it by rarity, from
+          <b>Plankton</b> up to <b>One in a Krillion</b>.<br><br>
+          There is <b>no timer</b>. Think as long as you like.
+        </div>
+        <div class="scale">
+          ${TIERS.map(t=>`<div class="row"><span style="color:${t.color}">${t.name}</span><span>${t.pts} pts</span></div>`).join("")}
+        </div>
+        <label class="toggle">
+          <input type="checkbox" id="mcToggle" ${mcOnly ? "checked" : ""}
+                 onchange="setMcOnly(this.checked)">
+          <span>Minecraft only &mdash; turn this on and it's Minecraft Krillion</span>
+        </label>
+        <div class="note" style="margin-top:8px">
+          ${mcOnly ? MC.length + " Minecraft prompts in the pool."
+                   : (MC.length + GENERAL.length) + " prompts in the pool (" + GENERAL.length + " general + " + MC.length + " Minecraft)."}
+        </div>
+        <button onclick="startRun()">Start the dive</button>
+      </div>`;
+    return;
+  }
+
+  if(phase === "ask"){
+    app.innerHTML = `
+      <div class="panel">
+        <div class="bar"><span>PROMPT <b>${idx+1}</b> / ${deck.length}</span><span>SCORE <b>${score}</b></span></div>
+        <div class="prompt">${deck[idx].q}</div>
+        ${mcOnly ? "" : `<div class="note" style="margin:-10px 0 14px">${deck[idx].pack === "minecraft" ? "Minecraft" : "General knowledge"}</div>`}
+        <input id="ans" type="text" autocomplete="off" spellcheck="false" placeholder="Type the rarest answer you know…">
+        <button id="go" onclick="submit()">Submit answer</button>
+        <div class="note" style="margin-top:12px">No clock. Take your time.${LIVE ? "" : " &nbsp;·&nbsp; offline rarity"}</div>
+      </div>`;
+    const inp = document.getElementById("ans");
+    inp.focus();
+    inp.addEventListener("keydown", e => { if(e.key === "Enter") submit(); });
+    return;
+  }
+
+  if(phase === "result"){
+    const r = current.res, tier = current.tier;
+    const stat = current.live
+      ? `<div class="note" style="margin-top:6px">${(current.share*100).toFixed(1)}% of ${current.live.total} answers to this prompt</div>`
+      : (r && LIVE ? `<div class="note" style="margin-top:6px">live rarity unavailable — built-in tier used</div>` : "");
+    app.innerHTML = `
+      <div class="panel result">
+        <div class="bar"><span>PROMPT <b>${idx+1}</b> / ${deck.length}</span><span>SCORE <b>${score}</b></span></div>
+        <div class="given">you answered: ${current.raw.replace(/</g,"&lt;")}</div>
+        ${ r
+          ? `<div class="tier" style="color:${tier.color}">${tier.name}</div>
+             <div class="pts">+${current.pts} points</div>
+             <div class="note" style="margin-top:10px">Counted as <b>${r.matched}</b></div>${stat}`
+          : `<div class="tier" style="color:#ff6b6b">NOT IN THE DEPTHS</div>
+             <div class="pts">+0 points</div>
+             <div class="note" style="margin-top:10px">That one isn't on the answer list for this prompt.</div>` }
+        <div class="scale">
+          ${TIERS.map(t=>`<div class="row ${tier && tier.k===t.k ? "hit":""}"><span style="color:${t.color}">${t.name}</span><span>${t.pts}</span></div>`).join("")}
+        </div>
+        <button onclick="next()">${idx+1 >= deck.length ? "See final score" : "Next prompt"}</button>
+      </div>`;
+    return;
+  }
+
+  // done
+  app.innerHTML = `
+    <div class="panel">
+      <div class="big">${score}</div>
+      <div class="rank">${rankFor(score)}</div>
+      <div class="scale log">
+        ${log.map((l,i)=>`<div>${i+1}. ${l.q}<br>&nbsp;&nbsp;→ <b>${l.raw.replace(/</g,"&lt;")}</b> — ${l.tier ? l.tier.name : "no match"} (${l.pts})</div>`).join("")}
+      </div>
+      <button onclick="startRun()">Dive again</button>
+      <button class="ghost" onclick="phase='start';render()">Back to the rules</button>
+    </div>`;
+}
+render();
+</script>
+</body>
+</html>
